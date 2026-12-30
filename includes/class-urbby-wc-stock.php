@@ -641,20 +641,28 @@ final class Urbby_WC_Stock {
 	// ─────────────────────────────────────────────────────────── copia local del stock de Urbby
 
 	/**
-	 * Deja el stock de Woo igual al de Urbby, sin que vuelva a Urbby.
+	 * Deja el stock de Woo igual al de Urbby, sin que vuelva a Urbby. Si ya está igual no guarda: guardar
+	 * una variación hace que Woo resincronice a su producto padre al final del request (con `$writing` ya
+	 * en false), eso encola otra subida, y la subida vuelve a pasar por acá.
+	 *
+	 * Se compara contra el dato guardado (`edit`): otro plugin puede filtrar la cantidad que se muestra.
 	 *
 	 * @param WC_Product $product Producto o variación.
 	 * @param int        $stock   Stock de Urbby.
 	 */
 	public static function write_display( WC_Product $product, $stock ) {
+		$stock = max( 0, (int) $stock );
+		if ( true === $product->get_manage_stock() && (int) $product->get_stock_quantity( 'edit' ) === $stock && (string) get_post_meta( $product->get_id(), self::META_SYNCED, true ) === (string) $stock ) {
+			return;
+		}
 		self::$writing = true;
 		try {
 			if ( true !== $product->get_manage_stock() ) {
 				$product->set_manage_stock( true );
 				$product->save();
 			}
-			wc_update_product_stock( $product, max( 0, (int) $stock ), 'set' );
-			update_post_meta( $product->get_id(), self::META_SYNCED, max( 0, (int) $stock ) );
+			wc_update_product_stock( $product, $stock, 'set' );
+			update_post_meta( $product->get_id(), self::META_SYNCED, $stock );
 		} finally {
 			self::$writing = false;
 		}
@@ -761,7 +769,7 @@ final class Urbby_WC_Stock {
 					continue;
 				}
 				$woo = wc_get_product( $map[ $variant['id'] ] );
-				if ( $woo && ( (int) $woo->get_stock_quantity() !== (int) $variant['stock'] || (string) get_post_meta( $woo->get_id(), self::META_SYNCED, true ) !== (string) (int) $variant['stock'] ) ) {
+				if ( $woo ) {
 					self::write_display( $woo, (int) $variant['stock'] );
 				}
 			}

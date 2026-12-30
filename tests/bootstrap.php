@@ -1,6 +1,6 @@
 <?php
 /**
- * Los tests unitarios corren sin WordPress: solo prueban las reglas puras (`Urbby_WC_Mapper`).
+ * Los tests unitarios corren sin WordPress: las reglas puras (`Urbby_WC_Mapper`) y, con dobles, la copia del stock.
  * Lo que toca WooCommerce se prueba de verdad en `e2e/` contra un WordPress con WooCommerce.
  */
 define( 'URBBY_WC_TESTS', true );
