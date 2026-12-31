@@ -5,7 +5,7 @@ Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.4
 Requires Plugins: woocommerce
-Stable tag: 0.2.1
+Stable tag: 0.2.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -82,6 +82,11 @@ When you click **Connect with Urbby**, your browser (not your server) is redirec
 
 == Changelog ==
 
+= 0.2.2 =
+* Fix: a second stock change made while the first one was still being sent to Urbby, or waiting for a retry, was lost. Both now reach Urbby.
+* Fix: when your store and Urbby each sold a unit at the same moment, only one of them was subtracted.
+* Fix: the quantity sent to Urbby is the one saved in WooCommerce, even if another plugin changes the quantity your store displays.
+
 = 0.2.1 =
 * Fix: products with variations were sent to Urbby again and again, even when nothing had changed. Stock is now saved only when it is different from Urbby's.
 
@@ -99,6 +104,9 @@ When you click **Connect with Urbby**, your browser (not your server) is redirec
 * First release: catalog, stock reservations at checkout, Urbby orders and statuses, 30-minute synchronization.
 
 == Upgrade Notice ==
+
+= 0.2.2 =
+Stock changes made in quick succession, or in stores where another plugin changes the displayed quantity, now reach Urbby correctly.
 
 = 0.2.1 =
 Stops products with variations from being sent to Urbby over and over, which loaded your site for nothing.
