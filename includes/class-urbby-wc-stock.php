@@ -530,8 +530,11 @@ final class Urbby_WC_Stock {
 	/**
 	 * Manda a Urbby el número que puso el comercio, CONDICIONADO a que Urbby siga en lo último que
 	 * copiamos (`set` + `expectedStock`). Si Urbby se movió (una venta), se reaplica la diferencia del
-	 * comercio sobre lo que hay. Un reintento después de un timeout no puede aplicar dos veces: si el
-	 * primero llegó, el condicional ya no coincide.
+	 * comercio sobre lo que hay.
+	 *
+	 * Lo que se manda queda anotado antes de mandarlo. Si no hubo respuesta, el próximo intento repite ese
+	 * mismo envío: si había llegado, el condicional no coincide y Urbby está justo en ese número. Lo que el
+	 * comercio haya cambiado mientras tanto sube después (`after_push`).
 	 *
 	 * @param int $product_id Producto o variación.
 	 */
@@ -542,16 +545,24 @@ final class Urbby_WC_Stock {
 			self::done_delta( $product_id );
 			return;
 		}
+		$seen     = self::stored( $product_id );
 		$expected = (int) get_post_meta( $product_id, self::META_SYNCED, true );
-		$target   = (int) $product->get_stock_quantity();
-		if ( $target === $expected ) {
+		$target   = (int) $seen;
+		$inflight = (string) get_post_meta( $product_id, self::META_INFLIGHT, true );
+		if ( 3 === sscanf( $inflight, '%d:%d:%d', $was_seen, $was_expected, $was_target ) ) {
+			$seen     = $was_seen;
+			$expected = $was_expected;
+			$target   = $was_target;
+		} elseif ( $target === $expected ) {
 			self::done_delta( $product_id );
 			return;
 		}
 
 		for ( $i = 0; $i < 3; $i++ ) {
 			$target = max( 0, $target );
-			$res    = Urbby_WC_Api::bulk_stock(
+			update_post_meta( $product_id, self::META_PENDING, 'yes' );
+			update_post_meta( $product_id, self::META_INFLIGHT, (int) $seen . ":$expected:$target" );
+			$res = Urbby_WC_Api::bulk_stock(
 				array(
 					array(
 						'variantId'     => $variant,
@@ -564,7 +575,6 @@ final class Urbby_WC_Stock {
 			if ( ! $res->ok() ) {
 				if ( $res->retryable() ) {
 					// Sin respuesta no se sabe si llegó: el próximo intento lo descubre por el condicional.
-					update_post_meta( $product_id, self::META_INFLIGHT, 'yes' );
 					self::later( self::ACTION_DELTA, array( (int) $product_id ), 120 );
 				} else {
 					update_post_meta(
@@ -582,8 +592,7 @@ final class Urbby_WC_Stock {
 			}
 			$row = isset( $res->body['results'][0] ) ? $res->body['results'][0] : array();
 			if ( isset( $row['status'] ) && 'applied' === $row['status'] ) {
-				self::write_display( $product, (int) $row['stock'] );
-				self::done_delta( $product_id );
+				self::after_push( $product, $seen, (int) $row['stock'] );
 				return;
 			}
 			$code    = isset( $row['error']['code'] ) ? $row['error']['code'] : '';
@@ -601,33 +610,82 @@ final class Urbby_WC_Stock {
 				self::done_delta( $product_id );
 				return;
 			}
-			if ( $current === $target ) {
-				// Un intento anterior sin respuesta sí había llegado.
-				self::write_display( $product, $current );
-				self::done_delta( $product_id );
+			if ( '' !== $inflight ) {
+				if ( $current !== $target ) {
+					// Hubo un intento sin respuesta y Urbby además se movió: no hay forma de saber si aquel llegó.
+					update_post_meta(
+						$product_id,
+						Urbby_WC_Catalog::META_ERROR,
+						sprintf(
+							/* translators: 1: stock anterior, 2: stock nuevo. */
+							__( 'No sabemos si Urbby recibió tu último cambio de stock (de %1$s a %2$s). Revisá el stock de este producto en Urbby.', 'urbby-woocommerce' ),
+							$expected,
+							$target
+						)
+					);
+				}
+				self::after_push( $product, $seen, $current );
 				return;
 			}
-			if ( get_post_meta( $product_id, self::META_INFLIGHT, true ) ) {
-				// Hubo un intento sin respuesta y Urbby además se movió: no hay forma de saber si aquel llegó.
-				update_post_meta(
-					$product_id,
-					Urbby_WC_Catalog::META_ERROR,
-					sprintf(
-						/* translators: 1: stock anterior, 2: stock nuevo. */
-						__( 'No sabemos si Urbby recibió tu último cambio de stock (de %1$s a %2$s). Revisá el stock de este producto en Urbby.', 'urbby-woocommerce' ),
-						$expected,
-						$target
-					)
-				);
-				self::write_display( $product, $current );
-				self::done_delta( $product_id );
+			if ( $current === $target && $target > $expected ) {
+				// El comercio subió al mismo número en los dos lados: es un conteo, sumarlo otra vez inventaría unidades.
+				self::after_push( $product, $seen, $current );
 				return;
 			}
 			// Urbby vendió o apartó mientras tanto: la diferencia del comercio va sobre lo que hay.
 			$target   = $current + ( $target - $expected );
 			$expected = $current;
 		}
+		delete_post_meta( $product_id, self::META_INFLIGHT ); // Urbby rechazó los tres: no quedó nada en el aire.
 		self::later( self::ACTION_DELTA, array( (int) $product_id ), 60 );
+	}
+
+	/**
+	 * Urbby quedó en `$stock` después de mandarle una edición. Si mientras tanto el comercio volvió a editar,
+	 * su número no se pisa: se le suma solo lo que Urbby movió, y la diferencia sube en otra tarea.
+	 *
+	 * La marca va primero: es contra lo que esa otra tarea calcula cuánto cambió el comercio.
+	 *
+	 * @param WC_Product $product Producto o variación.
+	 * @param int|null   $seen    Cantidad que había en Woo al mandar la edición.
+	 * @param int        $stock   Stock de Urbby.
+	 */
+	private static function after_push( WC_Product $product, $seen, $stock ) {
+		$id = $product->get_id();
+		update_post_meta( $id, self::META_SYNCED, (string) $stock );
+		self::done_delta( $id );
+		if ( self::stored( $id ) === $seen ) {
+			self::write_display( $product, $stock );
+			return;
+		}
+		if ( (string) get_post_meta( $id, self::META_SYNCED, true ) !== (string) $stock ) {
+			return; // No fue el comercio: otra compra ya copió un número más nuevo de Urbby.
+		}
+		update_post_meta( $id, self::META_PENDING, 'yes' );
+		$moved = $stock - max( 0, (int) $seen );
+		if ( 0 !== $moved ) {
+			self::$writing = true;
+			try {
+				clean_post_cache( $id );
+				wc_update_product_stock( $id, abs( $moved ), $moved > 0 ? 'increase' : 'decrease' );
+			} finally {
+				self::$writing = false;
+			}
+		}
+		self::later( self::ACTION_DELTA, array( $id ), 1 );
+	}
+
+	/**
+	 * La cantidad guardada en la base: sin la caché de este request (el comercio pudo editar mientras se
+	 * esperaba a Urbby) y sin lo que otro plugin cambie al mostrarla.
+	 *
+	 * @param int $product_id Producto o variación.
+	 * @return int|null null si no tiene cantidad.
+	 */
+	private static function stored( $product_id ) {
+		wp_cache_delete( $product_id, 'post_meta' );
+		$stock = get_post_meta( $product_id, '_stock', true );
+		return is_numeric( $stock ) ? (int) $stock : null;
 	}
 
 	/**
@@ -641,18 +699,24 @@ final class Urbby_WC_Stock {
 	// ─────────────────────────────────────────────────────────── copia local del stock de Urbby
 
 	/**
-	 * Deja el stock de Woo igual al de Urbby, sin que vuelva a Urbby. Si ya está igual no guarda: guardar
-	 * una variación hace que Woo resincronice a su producto padre al final del request (con `$writing` ya
-	 * en false), eso encola otra subida, y la subida vuelve a pasar por acá.
+	 * Deja el stock de Woo igual al de Urbby, sin que vuelva a Urbby. Un cambio a mano esperando subir
+	 * manda: copiar el número de Urbby lo borraría.
 	 *
-	 * Se compara contra el dato guardado (`edit`): otro plugin puede filtrar la cantidad que se muestra.
+	 * Si ya está igual no guarda: guardar una variación hace que Woo resincronice a su producto padre al
+	 * final del request (con `$writing` ya en false), eso encola otra subida, y la subida vuelve a pasar por acá.
 	 *
 	 * @param WC_Product $product Producto o variación.
 	 * @param int        $stock   Stock de Urbby.
 	 */
 	public static function write_display( WC_Product $product, $stock ) {
+		$id    = $product->get_id();
 		$stock = max( 0, (int) $stock );
-		if ( true === $product->get_manage_stock() && (int) $product->get_stock_quantity( 'edit' ) === $stock && (string) get_post_meta( $product->get_id(), self::META_SYNCED, true ) === (string) $stock ) {
+		$same  = self::stored( $id ) === $stock; // Va primero: también deja fresca la marca de pendiente.
+		if ( get_post_meta( $id, self::META_PENDING, true ) ) {
+			return;
+		}
+		if ( $same && true === $product->get_manage_stock() ) {
+			update_post_meta( $id, self::META_SYNCED, (string) $stock );
 			return;
 		}
 		self::$writing = true;
@@ -661,8 +725,10 @@ final class Urbby_WC_Stock {
 				$product->set_manage_stock( true );
 				$product->save();
 			}
-			wc_update_product_stock( $product, $stock, 'set' );
-			update_post_meta( $product->get_id(), self::META_SYNCED, $stock );
+			// Woo tiene que leerlo de nuevo: con uno leído antes de esperar a Urbby no ve que el estado cambió.
+			clean_post_cache( $id );
+			wc_update_product_stock( $id, $stock, 'set' );
+			update_post_meta( $id, self::META_SYNCED, (string) $stock );
 		} finally {
 			self::$writing = false;
 		}
@@ -683,7 +749,7 @@ final class Urbby_WC_Stock {
 	 */
 	private static function write_display_for_variant( $variant_id, $stock ) {
 		$product = self::product_for_variant( $variant_id );
-		if ( $product && ! get_post_meta( $product->get_id(), self::META_PENDING, true ) ) {
+		if ( $product ) {
 			self::write_display( $product, $stock );
 		}
 	}
@@ -762,16 +828,9 @@ final class Urbby_WC_Stock {
 			);
 			return;
 		}
-		$map = self::variant_map();
 		foreach ( (array) $res->body['data'] as $product ) {
 			foreach ( (array) $product['variants'] as $variant ) {
-				if ( ! isset( $map[ $variant['id'] ] ) || get_post_meta( $map[ $variant['id'] ], self::META_PENDING, true ) ) {
-					continue;
-				}
-				$woo = wc_get_product( $map[ $variant['id'] ] );
-				if ( $woo ) {
-					self::write_display( $woo, (int) $variant['stock'] );
-				}
+				self::write_display_for_variant( $variant['id'], (int) $variant['stock'] );
 			}
 		}
 		if ( ! empty( $res->body['nextCursor'] ) ) {

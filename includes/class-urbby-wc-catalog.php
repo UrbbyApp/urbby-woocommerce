@@ -221,10 +221,7 @@ final class Urbby_WC_Catalog {
 	private static function link( WC_Product $woo, array $variant ) {
 		update_post_meta( $woo->get_id(), self::META_VARIANT, $variant['id'] );
 		Urbby_WC_Stock::forget_map();
-		// Un cambio a mano esperando subir manda: copiar el número de Urbby lo borraría.
-		if ( ! get_post_meta( $woo->get_id(), Urbby_WC_Stock::META_PENDING, true ) ) {
-			Urbby_WC_Stock::write_display( $woo, (int) $variant['stock'] );
-		}
+		Urbby_WC_Stock::write_display( $woo, (int) $variant['stock'] );
 	}
 
 	/**
@@ -432,7 +429,7 @@ final class Urbby_WC_Catalog {
 		}
 		// Solo cuando llega a Urbby por primera vez: es la migración del stock de Woo. Después manda Urbby.
 		if ( ! $mapped ) {
-			$prices['stock'] = max( 0, (int) $product->get_stock_quantity() );
+			$prices['stock'] = max( 0, (int) $product->get_stock_quantity( 'edit' ) );
 		}
 		return $prices;
 	}
@@ -489,7 +486,7 @@ final class Urbby_WC_Catalog {
 				$row['id'] = $urbby_id;
 			} else {
 				// Variación que Urbby todavía no tiene (ya se intentó vincular contra lo que hay allá).
-				$row['stock'] = max( 0, (int) $variation->get_stock_quantity() );
+				$row['stock'] = max( 0, (int) $variation->get_stock_quantity( 'edit' ) );
 			}
 			$variants[] = $row;
 
