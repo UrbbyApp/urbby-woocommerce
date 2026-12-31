@@ -5,7 +5,7 @@ Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.4
 Requires Plugins: woocommerce
-Stable tag: 0.2.0
+Stable tag: 0.2.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -82,6 +82,9 @@ When you click **Connect with Urbby**, your browser (not your server) is redirec
 
 == Changelog ==
 
+= 0.2.1 =
+* Fix: products with variations were sent to Urbby again and again, even when nothing had changed. Stock is now saved only when it is different from Urbby's.
+
 = 0.2.0 =
 * New: **Connect with Urbby** — authorize in the Urbby portal and the plugin gets its credential and webhook by itself (OAuth with PKCE). Pasting the credential by hand stays available under Advanced.
 * New: when the connection finishes the full catalog is queued for sending.
@@ -96,6 +99,9 @@ When you click **Connect with Urbby**, your browser (not your server) is redirec
 * First release: catalog, stock reservations at checkout, Urbby orders and statuses, 30-minute synchronization.
 
 == Upgrade Notice ==
+
+= 0.2.1 =
+Stops products with variations from being sent to Urbby over and over, which loaded your site for nothing.
 
 = 0.2.0 =
 Adds Connect with Urbby, cancelling in your store cancels in Urbby, and no buyer data in orders. Existing manual connections keep working; reconnect with Connect to get the new webhook without buyer data.

@@ -60,11 +60,11 @@ El plugin es un cliente público (no puede guardar un secreto de app), así que 
 
 ```bash
 composer install
-composer test    # PHPUnit: las reglas puras (estados, firma, montos, referencias)
+composer test    # PHPUnit: las reglas puras (estados, firma, montos, referencias) y la copia del stock
 composer lint    # WordPress Coding Standards + compatibilidad con PHP 7.4
 ```
 
-Los textos están en español con el dominio `urbby-woocommerce` (traducibles); `readme.txt` está en inglés, listo para WordPress.org. La versión `v0.2.0` se publica con un tag `v*` (el CI arma el `.zip`).
+Los textos están en español con el dominio `urbby-woocommerce` (traducibles); `readme.txt` está en inglés, listo para WordPress.org. Cada versión se publica con un tag `v*` (el CI arma el `.zip`).
 
 La prueba de punta a punta (WordPress + WooCommerce reales contra el API) vive junto al API de Urbby.
 
