@@ -32,6 +32,10 @@ final class Tienda {
 	public static $corte = '';
 	/** @var int Veces que se guardó el producto. */
 	public static $guardados = 0;
+	/** @var string El hook de WordPress que está corriendo. */
+	public static $hook = '';
+	/** @var array<string,callable[]> Lo que el plugin enganchó a cada hook. */
+	public static $enganches = array();
 
 	/** Woo, su marca y Urbby en estos números. */
 	public static function dejar( $woo, $marca, $urbby ) {
@@ -51,6 +55,8 @@ final class Tienda {
 		self::$instancia = null;
 		self::$corte     = '';
 		self::$guardados = 0;
+		self::$hook      = '';
+		self::proceso_nuevo();
 		if ( null !== $marca ) {
 			self::$db[ Urbby_WC_Stock::META_SYNCED ] = (string) $marca;
 		}
@@ -66,11 +72,23 @@ final class Tienda {
 		}
 	}
 
+	private static function proceso_nuevo() {
+		self::$cache             = null;
+		self::$instancia         = null;
+		Urbby_WC_Stock::$touched = array();
+	}
+
+	/** Al terminar el proceso WooCommerce vuelve a guardar al padre de una variación que cambió. */
+	public static function terminar_el_proceso( $padre = 6 ) {
+		self::$hook = 'shutdown';
+		Urbby_WC_Catalog::queue( $padre );
+		self::$hook = '';
+	}
+
 	/** Corre la próxima tarea, en un proceso nuevo. */
 	public static function correr_una() {
 		array_shift( self::$cola );
-		self::$cache     = null;
-		self::$instancia = null;
+		self::proceso_nuevo();
 		Urbby_WC_Stock::push_delta( 7 );
 	}
 
@@ -158,6 +176,9 @@ final class ActionScheduler_Store {
 }
 
 final class Urbby_WC_Settings {
+	public static function connected() {
+		return true;
+	}
 	public static function urbby_category_for() {
 		return 'c1';
 	}
@@ -207,6 +228,28 @@ final class Urbby_WC_Api {
 
 function __( $text ) {
 	return $text;
+}
+function add_action( $hook, $callback ) {
+	Tienda::$enganches[ $hook ][] = $callback;
+}
+function do_action( $hook, $id ) {
+	foreach ( isset( Tienda::$enganches[ $hook ] ) ? Tienda::$enganches[ $hook ] : array() as $callback ) {
+		$callback( $id );
+	}
+}
+function doing_action( $hook ) {
+	return Tienda::$hook === $hook;
+}
+/** El producto 7 es una variación del 6, y el 9 una foto suya. */
+function wp_get_post_parent_id( $id ) {
+	return 7 === $id || 9 === $id ? 6 : 0;
+}
+function get_post_type( $id ) {
+	$types = array(
+		7 => 'product_variation',
+		9 => 'attachment',
+	);
+	return isset( $types[ $id ] ) ? $types[ $id ] : 'product';
 }
 function is_wp_error() {
 	return false;

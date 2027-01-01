@@ -33,6 +33,9 @@ final class Urbby_WC_Catalog {
 		add_action( 'woocommerce_new_product_variation', array( __CLASS__, 'queue_variation' ) );
 		add_action( 'woocommerce_update_product_variation', array( __CLASS__, 'queue_variation' ) );
 		add_action( 'trashed_post', array( __CLASS__, 'queue' ) );
+		// Borrar una variación no dispara ningún hook de producto: su padre se encola acá.
+		add_action( 'trashed_post', array( __CLASS__, 'queue_variation' ) );
+		add_action( 'before_delete_post', array( __CLASS__, 'queue_variation' ) );
 		add_action( 'woocommerce_product_duplicate_before_save', array( __CLASS__, 'forget_on_duplicate' ) );
 		add_action( self::ACTION_PUSH, array( __CLASS__, 'push' ) );
 	}
@@ -56,7 +59,7 @@ final class Urbby_WC_Catalog {
 	 * @param int $product_id Producto.
 	 */
 	public static function queue( $product_id ) {
-		if ( Urbby_WC_Stock::$writing || ! Urbby_WC_Settings::connected() || 'product' !== get_post_type( $product_id ) ) {
+		if ( Urbby_WC_Stock::$writing || Urbby_WC_Stock::is_echo( $product_id ) || ! Urbby_WC_Settings::connected() || 'product' !== get_post_type( $product_id ) ) {
 			return;
 		}
 		Urbby_WC_Stock::later( self::ACTION_PUSH, array( array( (int) $product_id ) ), 10 );
@@ -66,9 +69,9 @@ final class Urbby_WC_Catalog {
 	 * @param int $variation_id Variación: se sube su producto.
 	 */
 	public static function queue_variation( $variation_id ) {
-		$parent = wp_get_post_parent_id( $variation_id );
-		if ( $parent ) {
-			self::queue( $parent );
+		// Las fotos y revisiones también tienen de padre al producto.
+		if ( 'product_variation' === get_post_type( $variation_id ) ) {
+			self::queue( wp_get_post_parent_id( $variation_id ) );
 		}
 	}
 

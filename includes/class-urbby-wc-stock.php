@@ -50,6 +50,14 @@ final class Urbby_WC_Stock {
 	 */
 	public static $writing = false;
 
+	/**
+	 * Padres de las variaciones que escribimos en este proceso: WooCommerce los guarda de nuevo al terminar.
+	 * El valor dice si alguna de esas escrituras la hizo la propia subida del catálogo.
+	 *
+	 * @var array<int,bool>
+	 */
+	public static $touched = array();
+
 	/** @var bool Corta la recursión de settle → update_status → settle. */
 	private static $settling = false;
 
@@ -664,7 +672,7 @@ final class Urbby_WC_Stock {
 		update_post_meta( $id, self::META_PENDING, 'yes' );
 		$moved = $stock - max( 0, (int) $seen );
 		if ( 0 !== $moved ) {
-			self::$writing = true;
+			self::start_writing( $id );
 			try {
 				clean_post_cache( $id );
 				wc_update_product_stock( $id, abs( $moved ), $moved > 0 ? 'increase' : 'decrease' );
@@ -699,11 +707,41 @@ final class Urbby_WC_Stock {
 	// ─────────────────────────────────────────────────────────── copia local del stock de Urbby
 
 	/**
+	 * Lo que se guarde desde acá es nuestro, también el padre que WooCommerce guarda de nuevo al terminar.
+	 *
+	 * @param int $product_id Producto o variación.
+	 */
+	private static function start_writing( $product_id ) {
+		self::$writing = true;
+		$parent        = (int) wp_get_post_parent_id( $product_id );
+
+		self::$touched[ $parent ] = ! empty( self::$touched[ $parent ] ) || doing_action( Urbby_WC_Catalog::ACTION_PUSH );
+	}
+
+	/**
+	 * ¿Este guardado es solo el eco de una escritura nuestra? WooCommerce guarda al padre de una variación en
+	 * `shutdown`, con `$writing` ya en false. Tomarlo como un cambio del comercio encola otra subida; si además
+	 * otro plugin devuelve la cantidad, no termina nunca. Lo que el comercio cambia se encola antes, con su
+	 * propio hook; lo que otro plugin guarde recién en `shutdown` sobre el mismo producto espera a la próxima.
+	 *
+	 * Si Urbby rechazó el producto, ese guardado es lo que lo reintenta: no cuenta como eco, salvo que haya
+	 * escrito la propia subida, que con un error que no se va se encolaría a sí misma.
+	 *
+	 * @param int $product_id Producto.
+	 * @return bool
+	 */
+	public static function is_echo( $product_id ) {
+		if ( ! isset( self::$touched[ (int) $product_id ] ) || ! doing_action( 'shutdown' ) ) {
+			return false;
+		}
+		return self::$touched[ (int) $product_id ] || ! get_post_meta( $product_id, Urbby_WC_Catalog::META_ERROR, true );
+	}
+
+	/**
 	 * Deja el stock de Woo igual al de Urbby, sin que vuelva a Urbby. Un cambio a mano esperando subir
 	 * manda: copiar el número de Urbby lo borraría.
 	 *
-	 * Si ya está igual no guarda: guardar una variación hace que Woo resincronice a su producto padre al
-	 * final del request (con `$writing` ya en false), eso encola otra subida, y la subida vuelve a pasar por acá.
+	 * Si ya está igual no guarda.
 	 *
 	 * @param WC_Product $product Producto o variación.
 	 * @param int        $stock   Stock de Urbby.
@@ -719,7 +757,7 @@ final class Urbby_WC_Stock {
 			update_post_meta( $id, self::META_SYNCED, (string) $stock );
 			return;
 		}
-		self::$writing = true;
+		self::start_writing( $id );
 		try {
 			if ( true !== $product->get_manage_stock() ) {
 				$product->set_manage_stock( true );
