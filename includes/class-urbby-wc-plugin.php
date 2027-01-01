@@ -18,6 +18,7 @@ final class Urbby_WC_Plugin {
 	public static function boot() {
 		Urbby_WC_Catalog::hooks();
 		Urbby_WC_Stock::hooks();
+		Urbby_WC_Pos::hooks();
 		Urbby_WC_Orders::hooks();
 		if ( is_admin() ) {
 			Urbby_WC_Admin::hooks();

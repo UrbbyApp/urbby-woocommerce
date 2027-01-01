@@ -3,7 +3,7 @@
  * Plugin Name:          Urbby para WooCommerce
  * Plugin URI:           https://github.com/UrbbyApp/urbby-woocommerce
  * Description:          Vendé tu catálogo de WooCommerce en Urbby. El stock vive en Urbby: tu tienda y Urbby descuentan del mismo lugar, así nunca venden la misma unidad dos veces.
- * Version:              0.2.3
+ * Version:              0.2.4
  * Requires at least:    6.4
  * Requires PHP:         7.4
  * Requires Plugins:     woocommerce
@@ -22,7 +22,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'URBBY_WC_VERSION', '0.2.3' );
+define( 'URBBY_WC_VERSION', '0.2.4' );
 define( 'URBBY_WC_FILE', __FILE__ );
 
 require_once __DIR__ . '/includes/class-urbby-wc-mapper.php';
@@ -32,6 +32,7 @@ require_once __DIR__ . '/includes/class-urbby-wc-api.php';
 require_once __DIR__ . '/includes/class-urbby-wc-log.php';
 require_once __DIR__ . '/includes/class-urbby-wc-catalog.php';
 require_once __DIR__ . '/includes/class-urbby-wc-stock.php';
+require_once __DIR__ . '/includes/class-urbby-wc-pos.php';
 require_once __DIR__ . '/includes/class-urbby-wc-orders.php';
 require_once __DIR__ . '/includes/class-urbby-wc-admin.php';
 require_once __DIR__ . '/includes/class-urbby-wc-connect.php';

@@ -9,6 +9,8 @@
  * - Un cambio a mano en Woo (el comercio recibió mercadería) viaja a Urbby como escritura condicional
  *   contra lo último que copiamos de Urbby: si Urbby se movió en el medio, se reaplica la diferencia
  *   del comercio sobre lo que hay, nunca se pisa una venta.
+ * - Si un punto de venta lleva el inventario por local, «el stock de Woo» es el del local enlazado a la
+ *   tienda en línea (`Urbby_WC_Pos`) y `_stock` es una copia más.
  *
  * @package UrbbyWooCommerce
  */
@@ -23,6 +25,7 @@ final class Urbby_WC_Stock {
 	const META_SYNCED   = '_urbby_stock_synced';
 	const META_PENDING  = '_urbby_stock_pending';
 	const META_INFLIGHT = '_urbby_stock_inflight';
+	const META_SOURCE   = '_urbby_stock_source';
 
 	const ORDER_RESERVATION = '_urbby_reservation_id';
 	const ORDER_REFERENCE   = '_urbby_reservation_ref';
@@ -41,6 +44,9 @@ final class Urbby_WC_Stock {
 	/** Estados en los que una venta de la tienda está hecha / caída. */
 	const SOLD     = array( 'processing', 'completed', 'on-hold' );
 	const RELEASED = array( 'cancelled', 'failed', 'refunded' );
+
+	/** Reservas que ya no hay que devolver: lo hizo Urbby, o el punto de venta en su local. */
+	const GONE = array( 'released', 'returned' );
 
 	/**
 	 * Mientras es true, los cambios de stock son nuestros (copia de Urbby) y no se reenvían a Urbby
@@ -69,6 +75,8 @@ final class Urbby_WC_Stock {
 		add_filter( 'woocommerce_prevent_adjust_line_item_product_stock', array( __CLASS__, 'prevent_adjust' ), 20, 2 );
 		add_action( 'woocommerce_product_set_stock', array( __CLASS__, 'on_stock_set' ) );
 		add_action( 'woocommerce_variation_set_stock', array( __CLASS__, 'on_stock_set' ) );
+		add_action( 'added_post_meta', array( __CLASS__, 'on_outlet_stock' ), 10, 3 );
+		add_action( 'updated_post_meta', array( __CLASS__, 'on_outlet_stock' ), 10, 3 );
 		add_action( 'woocommerce_checkout_order_created', array( __CLASS__, 'reserve_classic' ) );
 		// Después de validar dirección y carrito, antes del pago: una compra que Woo igual iba a rechazar no aparta nada.
 		add_action( 'woocommerce_store_api_checkout_order_processed', array( __CLASS__, 'reserve_blocks' ) );
@@ -186,17 +194,18 @@ final class Urbby_WC_Stock {
 		if ( $previous && $order->get_meta( self::ORDER_BASE_REF ) === $base && 'held' === $order->get_meta( self::ORDER_STATE ) ) {
 			return true;
 		}
-		if ( $previous && 'released' !== $order->get_meta( self::ORDER_STATE ) ) {
+		if ( $previous && ! in_array( $order->get_meta( self::ORDER_STATE ), self::GONE, true ) ) {
 			Urbby_WC_Api::release( $previous );
 		}
 
-		$hold      = (int) Urbby_WC_Settings::get()['hold_minutes'];
-		$reference = $base;
+		$hold = (int) Urbby_WC_Settings::get()['hold_minutes'];
+		// La que devolvió el punto de venta sigue confirmada en Urbby: con su reference no apartaría nada nuevo.
+		$reference = 'returned' === $order->get_meta( self::ORDER_STATE ) ? $base . '-' . time() : $base;
 		$res       = Urbby_WC_Api::reserve( $reference, $lines, $hold );
 		if ( $res->ok() && 'released' === $res->body['status'] ) {
 			// Esa reference ya se usó y venció (el cliente volvió horas después): otra reference.
-			$reference .= '-' . time();
-			$res        = Urbby_WC_Api::reserve( $reference, $lines, $hold );
+			$reference = $base . '-' . time();
+			$res       = Urbby_WC_Api::reserve( $reference, $lines, $hold );
 		}
 		if ( ! $res->ok() ) {
 			if ( 'STOCK_INSUFFICIENT' === $res->code() ) {
@@ -283,6 +292,9 @@ final class Urbby_WC_Stock {
 		if ( $order->get_meta( Urbby_WC_Orders::META_FULFILLMENT ) ) {
 			return false; // Pedido de Urbby: Urbby ya descontó al vender.
 		}
+		if ( Urbby_WC_Pos::is_sale( $order ) ) {
+			return ! Urbby_WC_Pos::is_taken( $order );
+		}
 		if ( ! self::urbby_lines( $order ) ) {
 			return $can;
 		}
@@ -314,13 +326,13 @@ final class Urbby_WC_Stock {
 	 * Da por hecha una venta de la tienda Woo: confirma su reserva (o aparta y confirma si no tenía,
 	 * como una orden creada a mano en el admin) y descuenta localmente las líneas que no están en Urbby.
 	 * Idempotente, y relee la orden: un reintento sobre una orden que mientras tanto se canceló no hace
-	 * nada.
+	 * nada. Una venta de mostrador no pasa por acá: la mercadería ya salió, no hay nada que apartar.
 	 *
 	 * @param int $order_id Orden.
 	 */
 	public static function settle( $order_id ) {
 		$order = wc_get_order( $order_id );
-		if ( self::$settling || ! $order || $order->get_meta( Urbby_WC_Orders::META_FULFILLMENT ) || ! in_array( $order->get_status(), self::SOLD, true ) ) {
+		if ( self::$settling || ! $order || $order->get_meta( Urbby_WC_Orders::META_FULFILLMENT ) || Urbby_WC_Pos::is_sale( $order ) || ! in_array( $order->get_status(), self::SOLD, true ) ) {
 			return;
 		}
 		if ( ! self::urbby_lines( $order ) ) {
@@ -417,11 +429,17 @@ final class Urbby_WC_Stock {
 	 */
 	public static function release_for_order( $order_id ) {
 		$order = wc_get_order( $order_id );
-		if ( ! $order || $order->get_meta( Urbby_WC_Orders::META_FULFILLMENT ) || ! in_array( $order->get_status(), self::RELEASED, true ) ) {
+		if ( ! $order || $order->get_meta( Urbby_WC_Orders::META_FULFILLMENT ) || Urbby_WC_Pos::is_sale( $order ) || ! in_array( $order->get_status(), self::RELEASED, true ) ) {
 			return;
 		}
 		$id = (string) $order->get_meta( self::ORDER_RESERVATION );
-		if ( ! $id || 'released' === $order->get_meta( self::ORDER_STATE ) ) {
+		if ( ! $id || in_array( $order->get_meta( self::ORDER_STATE ), self::GONE, true ) ) {
+			return;
+		}
+		if ( 'refunded' === $order->get_status() && 'confirmed' === $order->get_meta( self::ORDER_STATE ) && Urbby_WC_Pos::returns( $order ) ) {
+			// Lo devuelve el punto de venta a su local, y de ahí sube a Urbby: devolverlo acá lo sumaría dos veces.
+			$order->update_meta_data( self::ORDER_STATE, 'returned' );
+			$order->save();
 			return;
 		}
 		$res = Urbby_WC_Api::release( $id );
@@ -434,6 +452,7 @@ final class Urbby_WC_Stock {
 		$order->save();
 		$order->add_order_note( __( 'Urbby: stock devuelto.', 'urbby-woocommerce' ) );
 		self::display_from_reservation( $res->body );
+		Urbby_WC_Pos::square( $order, false );
 	}
 
 	/**
@@ -444,11 +463,11 @@ final class Urbby_WC_Stock {
 	 */
 	public static function release_on_remove( $order_id ) {
 		$order = wc_get_order( $order_id );
-		if ( ! $order || $order->get_meta( Urbby_WC_Orders::META_FULFILLMENT ) ) {
+		if ( ! $order || $order->get_meta( Urbby_WC_Orders::META_FULFILLMENT ) || Urbby_WC_Pos::is_sale( $order ) ) {
 			return;
 		}
 		$id = (string) $order->get_meta( self::ORDER_RESERVATION );
-		if ( $id && 'released' !== $order->get_meta( self::ORDER_STATE ) ) {
+		if ( $id && ! in_array( $order->get_meta( self::ORDER_STATE ), self::GONE, true ) ) {
 			self::later( self::ACTION_RELEASE_R, array( $id, 0 ), 1 );
 		}
 	}
@@ -522,17 +541,42 @@ final class Urbby_WC_Stock {
 	 * mandarlo a Urbby. En segundo plano: un importador de 500 productos no hace 500 llamadas en el
 	 * request.
 	 *
+	 * Con inventario por local `_stock` no cuenta: es una copia, y el punto de venta también la escribe.
+	 *
 	 * @param WC_Product $product Producto o variación.
 	 */
 	public static function on_stock_set( $product ) {
-		if ( self::$writing || ! Urbby_WC_Settings::sells_via_urbby() || ! $product instanceof WC_Product || true !== $product->get_manage_stock() || ! get_post_meta( $product->get_id(), Urbby_WC_Catalog::META_VARIANT, true ) ) {
+		if ( ! Urbby_WC_Pos::outlet() && $product instanceof WC_Product && true === $product->get_manage_stock() ) {
+			self::queue_delta( $product->get_id() );
+		}
+	}
+
+	/**
+	 * Cambió la cantidad por local de un producto: una venta de mostrador, una compra, una corrección. Si la del
+	 * local enlazado sigue igual, fue en otro local y a Urbby no le toca.
+	 *
+	 * @param int    $meta_id    Fila.
+	 * @param int    $product_id Producto o variación.
+	 * @param string $key        Meta que cambió.
+	 */
+	public static function on_outlet_stock( $meta_id, $product_id, $key ) {
+		if ( Urbby_WC_Pos::STOCKS === $key && Urbby_WC_Pos::outlet() && self::stored( $product_id ) !== (int) get_post_meta( $product_id, self::META_SYNCED, true ) ) {
+			self::queue_delta( $product_id );
+		}
+	}
+
+	/**
+	 * @param int $product_id Producto o variación con un cambio que Urbby no tiene.
+	 */
+	private static function queue_delta( $product_id ) {
+		if ( self::$writing || ! Urbby_WC_Settings::sells_via_urbby() || ! get_post_meta( $product_id, Urbby_WC_Catalog::META_VARIANT, true ) ) {
 			return;
 		}
-		if ( '' === (string) get_post_meta( $product->get_id(), self::META_SYNCED, true ) ) {
+		if ( '' === (string) get_post_meta( $product_id, self::META_SYNCED, true ) ) {
 			return;
 		}
-		update_post_meta( $product->get_id(), self::META_PENDING, 'yes' );
-		self::later( self::ACTION_DELTA, array( $product->get_id() ), 1 );
+		update_post_meta( $product_id, self::META_PENDING, 'yes' );
+		self::later( self::ACTION_DELTA, array( (int) $product_id ), 1 );
 	}
 
 	/**
@@ -660,7 +704,11 @@ final class Urbby_WC_Stock {
 	 */
 	private static function after_push( WC_Product $product, $seen, $stock ) {
 		$id = $product->get_id();
-		update_post_meta( $id, self::META_SYNCED, (string) $stock );
+		if ( Urbby_WC_Pos::outlet() ) {
+			self::after_outlet_push( $product, $seen, $stock );
+			return;
+		}
+		self::mark( $id, $stock );
 		self::done_delta( $id );
 		if ( self::stored( $id ) === $seen ) {
 			self::write_display( $product, $stock );
@@ -684,14 +732,62 @@ final class Urbby_WC_Stock {
 	}
 
 	/**
+	 * Lo mismo, con inventario por local. Acá una cantidad distinta de la marca ya ES un cambio del comercio
+	 * (`write_display`), así que las dos se ponen de acuerdo antes de soltar la marca de pendiente: mientras
+	 * está, ninguna otra copia toca el producto.
+	 *
+	 * @param WC_Product $product Producto o variación.
+	 * @param int|null   $seen    Cantidad que había en el local al mandar el cambio.
+	 * @param int        $stock   Stock de Urbby.
+	 */
+	private static function after_outlet_push( WC_Product $product, $seen, $stock ) {
+		$id = $product->get_id();
+		self::start_writing( $id );
+		try {
+			$now = Urbby_WC_Pos::move( $id, $stock - max( 0, (int) $seen ) );
+			self::mark( $id, $stock );
+		} finally {
+			self::$writing = false;
+		}
+		if ( $now === $stock ) {
+			self::done_delta( $id );
+			self::write_display( $product, $stock );
+		} else {
+			delete_post_meta( $id, self::META_INFLIGHT );
+			self::queue_delta( $id );
+		}
+	}
+
+	/**
 	 * La cantidad guardada en la base: sin la caché de este request (el comercio pudo editar mientras se
-	 * esperaba a Urbby) y sin lo que otro plugin cambie al mostrarla.
+	 * esperaba a Urbby) y sin lo que otro plugin cambie al mostrarla. Con inventario por local, la del local
+	 * enlazado.
 	 *
 	 * @param int $product_id Producto o variación.
 	 * @return int|null null si no tiene cantidad.
 	 */
-	private static function stored( $product_id ) {
+	public static function stored( $product_id ) {
 		wp_cache_delete( $product_id, 'post_meta' );
+		$outlet = Urbby_WC_Pos::outlet();
+		return $outlet ? (int) ( Urbby_WC_Pos::stocks( $product_id )[ $outlet ] ?? 0 ) : self::woo_stock( $product_id );
+	}
+
+	/**
+	 * Lo último que se copió de Urbby, y en cuál inventario: el `_stock` de WooCommerce (0) o un local.
+	 *
+	 * @param int $product_id Producto o variación.
+	 * @param int $stock      Stock de Urbby.
+	 */
+	private static function mark( $product_id, $stock ) {
+		update_post_meta( $product_id, self::META_SYNCED, (string) $stock );
+		update_post_meta( $product_id, self::META_SOURCE, (string) Urbby_WC_Pos::outlet() );
+	}
+
+	/**
+	 * @param int $product_id Producto o variación.
+	 * @return int|null El `_stock` de WooCommerce.
+	 */
+	private static function woo_stock( $product_id ) {
 		$stock = get_post_meta( $product_id, '_stock', true );
 		return is_numeric( $stock ) ? (int) $stock : null;
 	}
@@ -743,19 +839,32 @@ final class Urbby_WC_Stock {
 	 *
 	 * Si ya está igual no guarda.
 	 *
+	 * Con inventario por local, una cantidad distinta de la marca es un cambio que no vimos (se hizo con una
+	 * versión anterior o con el plugin desconectado): sube a Urbby en vez de pisarse. Salvo que esa marca sea de
+	 * cuando el punto de venta estaba apagado: ahí el que quedó viejo es el local.
+	 *
 	 * @param WC_Product $product Producto o variación.
 	 * @param int        $stock   Stock de Urbby.
 	 */
 	public static function write_display( WC_Product $product, $stock ) {
-		$id    = $product->get_id();
-		$stock = max( 0, (int) $stock );
-		$same  = self::stored( $id ) === $stock; // Va primero: también deja fresca la marca de pendiente.
+		$id     = $product->get_id();
+		$stock  = max( 0, (int) $stock );
+		$local  = self::stored( $id ); // Va primero: también deja fresca la marca de pendiente.
+		$outlet = Urbby_WC_Pos::outlet();
+		$stocks = Urbby_WC_Pos::stocks( $id );
+		$synced = (string) get_post_meta( $id, self::META_SYNCED, true );
 		if ( get_post_meta( $id, self::META_PENDING, true ) ) {
 			return;
 		}
-		if ( $same && true === $product->get_manage_stock() ) {
-			update_post_meta( $id, self::META_SYNCED, (string) $stock );
-			return;
+		if ( true === $product->get_manage_stock() ) {
+			if ( $local === $stock && ( ! $outlet || self::woo_stock( $id ) === $stock ) ) {
+				self::mark( $id, $stock );
+				return;
+			}
+			if ( $outlet && $local !== $stock && '' !== $synced && (int) $synced !== $local && '0' !== get_post_meta( $id, self::META_SOURCE, true ) ) {
+				self::queue_delta( $id );
+				return;
+			}
 		}
 		self::start_writing( $id );
 		try {
@@ -763,10 +872,19 @@ final class Urbby_WC_Stock {
 				$product->set_manage_stock( true );
 				$product->save();
 			}
+			if ( $outlet ) {
+				if ( $local !== $stock && ! Urbby_WC_Pos::write( $id, $stocks, $stock ) ) {
+					return; // Se movió en este instante: ese cambio ya tiene su propia tarea.
+				}
+				// Acá y no al final: guardar el producto tarda, y mientras tanto otra venta pudo subir y dejar su marca.
+				self::mark( $id, $stock );
+			}
 			// Woo tiene que leerlo de nuevo: con uno leído antes de esperar a Urbby no ve que el estado cambió.
 			clean_post_cache( $id );
 			wc_update_product_stock( $id, $stock, 'set' );
-			update_post_meta( $id, self::META_SYNCED, (string) $stock );
+			if ( ! $outlet ) {
+				self::mark( $id, $stock );
+			}
 		} finally {
 			self::$writing = false;
 		}

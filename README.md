@@ -18,6 +18,18 @@ Plugin de WordPress para vender el catálogo de una tienda WooCommerce en [Urbby
 | Desconectar, desactivar o desinstalar el plugin | Woo → Urbby | Revoca la credencial; Urbby pasa a borrador los productos de la tienda (no borra nada) y borra el webhook. |
 | Stock que muestra Woo | Urbby → Woo | Es una copia de Urbby. Se pone al día después de cada venta y cada 30 minutos. |
 
+### Con un punto de venta que lleva el inventario por local
+
+Si el punto de venta guarda una cantidad por local y tiene uno enlazado a la tienda en línea, el plugin lo detecta solo y el stock que se cruza con Urbby es **el de ese local**:
+
+- **Una venta de mostrador** nunca se frena ni se aparta: ya ocurrió. Si salió del local enlazado, la diferencia sube a Urbby en segundo plano (uno o dos minutos); si salió de otro local, Urbby no cambia.
+- **Una corrección de inventario, una compra o un traslado** en el local enlazado sube igual, como diferencia.
+- **Una venta de Urbby o de la tienda en línea** baja la cantidad del local enlazado una sola vez y queda en la bitácora del punto de venta.
+- **Un reembolso** lo devuelve el punto de venta a su local, también si es parcial, y de ahí sube a Urbby.
+- **Una compra en línea sin pagar** aparta su unidad desde el checkout, también en el local enlazado: si era la última, la caja no la tiene disponible hasta que se pague o venza el apartado.
+- **Con el punto de venta apagado** el plugin trabaja con el stock de WooCommerce; al prenderlo de nuevo, la primera copia deja el local enlazado igual que Urbby.
+- El campo de stock de WooCommerce es una copia: la cantidad se cambia en el punto de venta.
+
 Cada 30 minutos el plugin también revisa los pedidos recientes de Urbby y crea los que un webhook no haya traído.
 
 La orden de Woo de un pedido de Urbby es un registro:
@@ -48,7 +60,7 @@ El plugin es un cliente público (no puede guardar un secreto de app), así que 
 
 ## Lo que la v1 no hace (a propósito)
 
-- **Reembolsos parciales:** un reembolso total devuelve el stock en Urbby; uno parcial no. Ajustá el stock a mano si la mercadería volvió.
+- **Reembolsos parciales:** un reembolso total devuelve el stock en Urbby; uno parcial no (salvo con inventario por local, ver arriba). Ajustá el stock a mano si la mercadería volvió.
 - **Cambiar cantidades de una línea de Urbby en el admin de Woo** no mueve el stock de Urbby. El pedido se maneja desde Urbby.
 - **Copias del sitio:** si la dirección del sitio cambia (un staging clonado, un backup restaurado en otro dominio), el plugin deja de hablar con Urbby hasta que se vuelva a guardar la conexión. Así una copia no vende ni mueve el stock real.
 - **Otro API:** para pruebas, el API se cambia con `define( 'URBBY_WC_API_BASE', 'https://…/v1' );` en `wp-config.php`. No se puede cambiar desde la pantalla.

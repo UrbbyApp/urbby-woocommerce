@@ -80,6 +80,9 @@ final class Urbby_WC_Admin {
 				<div class="notice notice-error"><p><?php esc_html_e( 'Urbby rechazó la credencial: la conexión se revocó (por ejemplo, al desconectar desde el portal) o dejó de valer. Mientras tanto tu tienda vende con su propio stock. Tocá «Conectar con Urbby» para volver a conectar.', 'urbby-woocommerce' ); ?></p></div>
 			<?php endif; ?>
 			<p><?php esc_html_e( 'El stock de los productos vinculados vive en Urbby: tu tienda y Urbby descuentan del mismo lugar. Los cambios de stock que hagas acá se mandan a Urbby como diferencia.', 'urbby-woocommerce' ); ?></p>
+			<?php if ( Urbby_WC_Pos::outlet() ) : ?>
+				<p><?php esc_html_e( 'Tu punto de venta lleva el inventario por local: Urbby usa la cantidad del local enlazado a tu tienda en línea. Cambiala en el punto de venta; la cantidad que muestra WooCommerce es una copia.', 'urbby-woocommerce' ); ?></p>
+			<?php endif; ?>
 
 			<h2><?php esc_html_e( 'Conexión', 'urbby-woocommerce' ); ?></h2>
 			<?php if ( Urbby_WC_Settings::connected() ) : ?>
