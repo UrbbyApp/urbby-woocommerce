@@ -5,7 +5,7 @@ Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.4
 Requires Plugins: woocommerce
-Stable tag: 0.2.3
+Stable tag: 0.2.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -21,6 +21,7 @@ Urbby is a marketplace for El Salvador and Central America. This plugin connects
 * If you cancel an Urbby order in WooCommerce, it is cancelled in Urbby too, under the same rules as cancelling from the Urbby portal. If Urbby cannot cancel it (for example, it is already picked up), the order goes back to its previous status with a note explaining why.
 * A delivered cash-on-delivery order is marked completed and paid.
 * The stock shown by your store is a copy of Urbby's stock, refreshed after each sale and every 30 minutes.
+* If your point of sale keeps stock per outlet and has one outlet linked to the online store, the plugin uses that outlet's stock. Counter sales are never held back.
 
 The plugin texts are written in Spanish and can be translated with the usual WordPress tools (text domain `urbby-woocommerce`).
 
@@ -82,6 +83,12 @@ When you click **Connect with Urbby**, your browser (not your server) is redirec
 
 == Changelog ==
 
+= 0.2.4 =
+* New: works with a point of sale that keeps stock per outlet. Urbby now follows the stock of the outlet linked to your online store, so changes made in the point of sale reach Urbby.
+* Fix: counter sales are no longer put on hold when Urbby has no stock.
+* Fix: counter sales made in other outlets are no longer subtracted from Urbby.
+* Fix: with stock per outlet, refunds and online sales move the stock only once.
+
 = 0.2.3 =
 * Fix: a product with variations could still be sent to Urbby again and again when another plugin, such as a point of sale, kept changing its stock back. Copying Urbby's stock to your store no longer sends the product again.
 
@@ -107,6 +114,9 @@ When you click **Connect with Urbby**, your browser (not your server) is redirec
 * First release: catalog, stock reservations at checkout, Urbby orders and statuses, 30-minute synchronization.
 
 == Upgrade Notice ==
+
+= 0.2.4 =
+For stores whose point of sale keeps stock per outlet: Urbby follows the outlet linked to the online store, and counter sales are never held back.
 
 = 0.2.3 =
 Stops products from being sent to Urbby over and over in stores where another plugin also manages stock.

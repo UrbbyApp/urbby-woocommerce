@@ -20,7 +20,7 @@ final class Urbby_WC_Catalog {
 	const ACTION_PUSH  = 'urbby_wc_push_products';
 
 	/** Todo lo que el plugin guarda en un producto: lo que una copia del producto no debe heredar. */
-	const OWN_META = array( self::META_PRODUCT, self::META_VARIANT, self::META_ERROR, self::META_IMAGES, Urbby_WC_Stock::META_SYNCED, Urbby_WC_Stock::META_PENDING, Urbby_WC_Stock::META_INFLIGHT );
+	const OWN_META = array( self::META_PRODUCT, self::META_VARIANT, self::META_ERROR, self::META_IMAGES, Urbby_WC_Stock::META_SYNCED, Urbby_WC_Stock::META_SOURCE, Urbby_WC_Stock::META_PENDING, Urbby_WC_Stock::META_INFLIGHT );
 
 	/** Lo que Urbby acepta por producto. */
 	const MAX_OPTIONS  = 3;
@@ -231,7 +231,7 @@ final class Urbby_WC_Catalog {
 	 * @param WC_Product $woo Producto simple o variación.
 	 */
 	private static function unlink( WC_Product $woo ) {
-		foreach ( array( self::META_VARIANT, Urbby_WC_Stock::META_SYNCED, Urbby_WC_Stock::META_PENDING, Urbby_WC_Stock::META_INFLIGHT ) as $key ) {
+		foreach ( array( self::META_VARIANT, Urbby_WC_Stock::META_SYNCED, Urbby_WC_Stock::META_SOURCE, Urbby_WC_Stock::META_PENDING, Urbby_WC_Stock::META_INFLIGHT ) as $key ) {
 			delete_post_meta( $woo->get_id(), $key );
 		}
 		Urbby_WC_Stock::forget_map();
@@ -432,7 +432,7 @@ final class Urbby_WC_Catalog {
 		}
 		// Solo cuando llega a Urbby por primera vez: es la migración del stock de Woo. Después manda Urbby.
 		if ( ! $mapped ) {
-			$prices['stock'] = max( 0, (int) $product->get_stock_quantity( 'edit' ) );
+			$prices['stock'] = max( 0, (int) Urbby_WC_Stock::stored( $product->get_id() ) );
 		}
 		return $prices;
 	}
@@ -489,7 +489,7 @@ final class Urbby_WC_Catalog {
 				$row['id'] = $urbby_id;
 			} else {
 				// Variación que Urbby todavía no tiene (ya se intentó vincular contra lo que hay allá).
-				$row['stock'] = max( 0, (int) $variation->get_stock_quantity( 'edit' ) );
+				$row['stock'] = max( 0, (int) Urbby_WC_Stock::stored( $variation->get_id() ) );
 			}
 			$variants[] = $row;
 

@@ -10,7 +10,7 @@
 defined( 'ABSPATH' ) || define( 'ABSPATH', __DIR__ );
 
 final class Tienda {
-	/** @var array<string,string> Los meta del producto en la base. */
+	/** @var array<string,string|array> Los meta del producto en la base. */
 	public static $db = array();
 	/** @var array<string,string>|null Lo que este request ya leyó. */
 	public static $cache = null;
@@ -36,6 +36,14 @@ final class Tienda {
 	public static $hook = '';
 	/** @var array<string,callable[]> Lo que el plugin enganchó a cada hook. */
 	public static $enganches = array();
+	/** @var WC_Order|null La orden 90. */
+	public static $orden = null;
+	/** @var string[] Lo que se le pidió a Urbby sobre la orden. */
+	public static $pedidos = array();
+	/** @var array<string,array{0:int,1:string}> Reservas en Urbby: unidades y estado, por reference. */
+	public static $reservas = array();
+	/** @var callable|null Lo que hace otro proceso justo antes de que se escriba la cantidad por local. */
+	public static $al_escribir = null;
 
 	/** Woo, su marca y Urbby en estos números. */
 	public static function dejar( $woo, $marca, $urbby ) {
@@ -56,10 +64,41 @@ final class Tienda {
 		self::$corte     = '';
 		self::$guardados = 0;
 		self::$hook      = '';
+		self::$orden       = null;
+		self::$pedidos     = array();
+		self::$reservas    = array();
+		self::$al_escribir = null;
 		self::proceso_nuevo();
 		if ( null !== $marca ) {
 			self::$db[ Urbby_WC_Stock::META_SYNCED ] = (string) $marca;
 		}
+		VitePos\Modules\POS_Settings::$ajuste = array();
+	}
+
+	/** Lo mismo, con un punto de venta que lleva el inventario por local y el local 1 enlazado a la tienda. */
+	public static function dejar_con_locales( array $locales, $marca, $urbby ) {
+		self::dejar( $urbby, $marca, $urbby );
+		self::$db[ Urbby_WC_Pos::STOCKS ]   = $locales;
+		VitePos\Modules\POS_Settings::$ajuste = array(
+			'is_stockable'     => 'Y',
+			'stock_type'       => 'O',
+			'is_linked_outlet' => 'Y',
+			'linked_outlet'    => '1',
+		);
+		foreach ( array( 'added_post_meta', 'updated_post_meta' ) as $hook ) {
+			self::$enganches[ $hook ] = array( array( 'Urbby_WC_Stock', 'on_outlet_stock' ) );
+		}
+	}
+
+	/** El punto de venta mueve la cantidad de un local, en su propio proceso. */
+	public static function mover_local( $local, $unidades ) {
+		$escribiendo               = Urbby_WC_Stock::$writing;
+		Urbby_WC_Stock::$writing   = false;
+		$locales                   = self::$db[ Urbby_WC_Pos::STOCKS ];
+		$locales[ $local ]         = ( isset( $locales[ $local ] ) ? $locales[ $local ] : 0 ) + $unidades;
+		self::$cache               = null;
+		update_post_meta( 7, Urbby_WC_Pos::STOCKS, $locales );
+		Urbby_WC_Stock::$writing   = $escribiendo;
 	}
 
 	/** El comercio edita desde otra pestaña: cambia la base, no la caché de este request. */
@@ -154,6 +193,9 @@ class WC_Product {
 	public function get_manage_stock() {
 		return $this->manage;
 	}
+	public function managing_stock() {
+		return $this->manage;
+	}
 	public function set_manage_stock( $manage ) {
 		$this->manage = $manage;
 	}
@@ -171,6 +213,77 @@ class WC_Product {
 	}
 }
 
+class WC_Order_Item_Product {
+	private $unidades;
+	public function __construct( $unidades = 1 ) {
+		$this->unidades = $unidades;
+	}
+	public function get_id() {
+		return 1;
+	}
+	public function get_product() {
+		return new WC_Product();
+	}
+	public function get_quantity() {
+		return $this->unidades;
+	}
+	public function get_meta() {
+		return '';
+	}
+}
+
+/** Una orden del producto 7. */
+class WC_Order {
+	public $meta;
+	public $status;
+	public $unidades     = 1;
+	public $reembolsadas = 0;
+	public $reembolsos   = 0;
+	public $total        = 10;
+
+	public function __construct( $status, array $meta = array() ) {
+		$this->status = $status;
+		$this->meta   = $meta;
+	}
+	public function get_id() {
+		return 90;
+	}
+	public function get_status() {
+		return $this->status;
+	}
+	public function update_status( $status ) {
+		$this->status = $status;
+	}
+	public function get_items() {
+		return array( new WC_Order_Item_Product( $this->unidades ) );
+	}
+	public function get_meta( $key ) {
+		return isset( $this->meta[ $key ] ) ? $this->meta[ $key ] : '';
+	}
+	public function update_meta_data( $key, $value ) {
+		$this->meta[ $key ] = $value;
+	}
+	public function delete_meta_data( $key ) {
+		unset( $this->meta[ $key ] );
+	}
+	public function get_total() {
+		return $this->total;
+	}
+	public function get_refunds() {
+		return array_fill( 0, $this->reembolsos, 'r' );
+	}
+	public function get_qty_refunded_for_item() {
+		return -1 * $this->reembolsadas;
+	}
+	public function save() {}
+	public function save_meta_data() {}
+	public function add_order_note() {}
+	public function get_data_store() {
+		return $this;
+	}
+	public function set_stock_reduced() {}
+}
+
 final class ActionScheduler_Store {
 	const STATUS_PENDING = 'pending';
 }
@@ -178,6 +291,12 @@ final class ActionScheduler_Store {
 final class Urbby_WC_Settings {
 	public static function connected() {
 		return true;
+	}
+	public static function sells_via_urbby() {
+		return true;
+	}
+	public static function get() {
+		return array( 'hold_minutes' => 60 );
 	}
 	public static function urbby_category_for() {
 		return 'c1';
@@ -191,6 +310,51 @@ final class Urbby_WC_Api {
 			Tienda::$mientras = null;
 			$otro();
 		}
+	}
+	/** La reserva de una orden que la prueba armó ya confirmada no está en la lista: es de 1 unidad. */
+	private static function reserva( $que, $id, $unidades, $estado ) {
+		Tienda::$pedidos[]       = $que;
+		Tienda::$reservas[ $id ] = array( isset( Tienda::$reservas[ $id ] ) ? Tienda::$reservas[ $id ][0] : abs( $unidades ), $estado );
+		Tienda::$urbby    += $unidades;
+		$linea             = array(
+			'variantId' => 'v7',
+			'stock'     => Tienda::$urbby,
+		);
+		return new Urbby_WC_Response(
+			200,
+			array(
+				'id'     => $id,
+				'status' => $estado,
+				'lines'  => array( $linea ),
+			)
+		);
+	}
+	/** Idempotente por reference, como Urbby: la que ya existe se devuelve tal cual, sin apartar otra vez. */
+	public static function reserve( $reference, array $lines ) {
+		if ( isset( Tienda::$reservas[ $reference ] ) ) {
+			return self::reserva( 'repetida', $reference, 0, Tienda::$reservas[ $reference ][1] );
+		}
+		if ( Tienda::$urbby < $lines[0]['quantity'] ) {
+			Tienda::$pedidos[] = 'sin stock';
+			$falta             = array(
+				'variantId' => 'v7',
+				'available' => Tienda::$urbby,
+			);
+			return new Urbby_WC_Response(
+				409,
+				array(
+					'code'    => 'STOCK_INSUFFICIENT',
+					'details' => array( 'lines' => array( $falta ) ),
+				)
+			);
+		}
+		return self::reserva( 'aparta', $reference, -1 * $lines[0]['quantity'], 'held' );
+	}
+	public static function confirm( $id ) {
+		return self::reserva( 'confirma', $id, 0, 'confirmed' );
+	}
+	public static function release( $id ) {
+		return self::reserva( 'devuelve', $id, isset( Tienda::$reservas[ $id ] ) ? Tienda::$reservas[ $id ][0] : 1, 'released' );
 	}
 	public static function bulk_stock( array $items ) {
 		$item              = $items[0];
@@ -226,16 +390,42 @@ final class Urbby_WC_Api {
 	}
 }
 
+/** La base: solo el mapa de variantes, donde está el producto 7. */
+final class Base {
+	public $postmeta = 'postmeta';
+	public function prepare( $sql ) {
+		return $sql;
+	}
+	public function get_results() {
+		return array(
+			(object) array(
+				'post_id'    => 7,
+				'meta_value' => 'v7',
+			),
+		);
+	}
+}
+$GLOBALS['wpdb'] = new Base();
+
 function __( $text ) {
 	return $text;
 }
 function add_action( $hook, $callback ) {
 	Tienda::$enganches[ $hook ][] = $callback;
 }
-function do_action( $hook, $id ) {
+function do_action( $hook, ...$args ) {
 	foreach ( isset( Tienda::$enganches[ $hook ] ) ? Tienda::$enganches[ $hook ] : array() as $callback ) {
-		$callback( $id );
+		$callback( ...$args );
 	}
+}
+function wc_get_order() {
+	return Tienda::$orden;
+}
+function home_url() {
+	return 'https://tienda.test';
+}
+function get_option() {
+	return 'yes';
 }
 function doing_action( $hook ) {
 	return Tienda::$hook === $hook;
@@ -276,9 +466,20 @@ function get_post_meta( $id, $key ) {
 	}
 	return isset( Tienda::$cache[ $key ] ) ? Tienda::$cache[ $key ] : '';
 }
-function update_post_meta( $id, $key, $value ) {
-	Tienda::$db[ $key ] = (string) $value;
+/** Como WordPress: con un valor previo solo escribe si en la base sigue ese, y avisa de lo que cambió. */
+function update_post_meta( $id, $key, $value, $previous = '' ) {
+	if ( $previous && Tienda::$al_escribir ) {
+		$otro                = Tienda::$al_escribir;
+		Tienda::$al_escribir = null;
+		$otro();
+	}
+	if ( $previous && ( ! isset( Tienda::$db[ $key ] ) || Tienda::$db[ $key ] !== $previous ) ) {
+		return false;
+	}
+	Tienda::$db[ $key ] = is_array( $value ) ? $value : (string) $value;
 	Tienda::$cache      = null;
+	do_action( 'updated_post_meta', 1, $id, $key, $value );
+	return true;
 }
 function delete_post_meta( $id, $key ) {
 	unset( Tienda::$db[ $key ] );
@@ -308,5 +509,8 @@ function as_schedule_single_action( $time, $hook ) {
 	Tienda::$cola[] = $hook;
 }
 
+require_once __DIR__ . '/pos.php';
 require_once dirname( __DIR__ ) . '/includes/class-urbby-wc-stock.php';
+require_once dirname( __DIR__ ) . '/includes/class-urbby-wc-pos.php';
+require_once dirname( __DIR__ ) . '/includes/class-urbby-wc-orders.php';
 require_once dirname( __DIR__ ) . '/includes/class-urbby-wc-catalog.php';
